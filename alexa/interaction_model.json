@@ -1,0 +1,102 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "my youtube playlist",
+      "intents": [
+        {
+          "name": "PlayPlaylistIntent",
+          "slots": [
+            {
+              "name": "playlistName",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "play my playlist",
+            "play playlist",
+            "start my playlist",
+            "play songs",
+            "play music",
+            "play my {playlistName} playlist",
+            "play {playlistName} playlist"
+          ]
+        },
+        {
+          "name": "PlayLatestIntent",
+          "slots": [],
+          "samples": [
+            "play the latest song",
+            "play latest song",
+            "play newest song",
+            "play the newest track",
+            "play the last song I added"
+          ]
+        },
+        {
+          "name": "RefreshPlaylistIntent",
+          "slots": [],
+          "samples": [
+            "refresh playlist",
+            "refresh my playlist",
+            "sync my playlist",
+            "update my playlist",
+            "check for new songs"
+          ]
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PauseIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ResumeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PreviousIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StartOverIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": []
+    }
+  }
+}
