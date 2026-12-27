@@ -1,34 +1,38 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "my youtube playlist",
+      "invocationName": "song box",
       "intents": [
         {
           "name": "PlayPlaylistIntent",
           "slots": [
             {
               "name": "playlistName",
-              "type": "AMAZON.SearchQuery"
+              "type": "PLAYLIST_NAME"
             }
           ],
           "samples": [
+            "{playlistName}",
+            "play {playlistName}",
+            "start {playlistName}",
+            "play {playlistName} playlist",
+            "play my {playlistName} playlist",
             "play my playlist",
             "play playlist",
             "start my playlist",
             "play songs",
-            "play music",
-            "play my {playlistName} playlist",
-            "play {playlistName} playlist"
+            "play music"
           ]
         },
         {
           "name": "PlayLatestIntent",
           "slots": [],
           "samples": [
+            "latest",
+            "play latest",
             "play the latest song",
             "play latest song",
             "play newest song",
-            "play the newest track",
             "play the last song I added"
           ]
         },
@@ -36,6 +40,8 @@
           "name": "RefreshPlaylistIntent",
           "slots": [],
           "samples": [
+            "refresh",
+            "sync",
             "refresh playlist",
             "refresh my playlist",
             "sync my playlist",
@@ -96,7 +102,27 @@
           "samples": []
         }
       ],
-      "types": []
+      "types": [
+        {
+          "name": "PLAYLIST_NAME",
+          "values": [
+            { "name": { "value": "sunday", "synonyms": ["sun", "bengaluru sunday", "indra sunday"] } },
+            { "name": { "value": "monday", "synonyms": ["mon", "bengaluru monday", "indra monday"] } },
+            { "name": { "value": "tuesday", "synonyms": ["tue", "bengaluru tuesday", "indra tuesday"] } },
+            { "name": { "value": "wednesday", "synonyms": ["wed", "bengaluru wednesday", "indra wednesday"] } },
+            { "name": { "value": "thursday", "synonyms": ["thu", "bengaluru thursday", "indra thursday"] } },
+            { "name": { "value": "friday", "synonyms": ["fri", "bengaluru friday", "indra friday"] } },
+            { "name": { "value": "saturday", "synonyms": ["sat", "bengaluru saturday", "indra saturday"] } },
+            { "name": { "value": "hassan sunday", "synonyms": ["hassan sun", "h sun", "h sunday"] } },
+            { "name": { "value": "hassan monday", "synonyms": ["hassan mon", "h mon", "h monday"] } },
+            { "name": { "value": "hassan tuesday", "synonyms": ["hassan tue", "h tue", "h tuesday"] } },
+            { "name": { "value": "hassan wednesday", "synonyms": ["hassan wed", "h wed", "h wednesday"] } },
+            { "name": { "value": "hassan thursday", "synonyms": ["hassan thu", "h thu", "h thursday"] } },
+            { "name": { "value": "hassan friday", "synonyms": ["hassan fri", "h fri", "h friday"] } },
+            { "name": { "value": "hassan saturday", "synonyms": ["hassan sat", "h sat", "h saturday"] } }
+          ]
+        }
+      ]
     }
   }
 }
