@@ -454,9 +454,9 @@ async def dashboard(request: Request, playlist: Optional[str] = None) -> HTMLRes
     for p in snap["playlists"]:
         is_sel = p["name"] == sel_name
         cmd = (
-            "open my youtube playlist"
+            "open song box"
             if p["is_default"]
-            else f"ask my youtube playlist to play {p['name']} playlist"
+            else f"ask song box {p['name']}"
         )
         badge = " <span class='tag'>default</span>" if p["is_default"] else ""
         status_txt = f"<span class='bad'>Error</span>" if p["last_error"] else f"<span class='ok'>{p['track_count']} songs</span>"

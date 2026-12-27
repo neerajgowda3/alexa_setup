@@ -71,6 +71,15 @@ def _empty_response() -> dict:
 
 def _slot_value(intent: dict, slot_name: str) -> str:
     slot = ((intent.get("slots") or {}).get(slot_name)) or {}
+    # Prefer canonical entity resolution name (maps short aliases like "h mon" -> "hassan monday")
+    for res in ((slot.get("resolutions") or {}).get("resolutionsPerAuthority") or []):
+        status = ((res.get("status") or {}).get("code")) or ""
+        if status == "ER_SUCCESS_MATCH":
+            values = res.get("values") or []
+            if values:
+                canonical = ((values[0].get("value") or {}).get("name")) or ""
+                if canonical:
+                    return str(canonical).strip()
     return str(slot.get("value") or "").strip()
 
 
