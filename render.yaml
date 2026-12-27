@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: alexa-youtube-playlist
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: YOUTUBE_PLAYLIST_URL
+        sync: false
+      - key: DEFAULT_PLAYLIST_NAME
+        value: "saturday"
+      - key: DAILY_SYNC_TIME
+        value: "23:00"
+      - key: TIMEZONE
+        value: "Asia/Kolkata"
+      - key: ALEXA_SKILL_ID
+        sync: false
+      - key: VERIFY_ALEXA_SIGNATURE
+        value: "true"
+      - key: SHUFFLE_BY_DEFAULT
+        value: "false"
+      - key: LOOP_BY_DEFAULT
+        value: "false"
+      - key: LAUNCH_MODE
+        value: "restart"
+      - key: ANNOUNCE_ON_LAUNCH
+        value: "true"
+      - key: YT_COOKIES_B64
+        sync: false
+      - key: EXTRA_PLAYLISTS_JSON
+        value: "{}"
