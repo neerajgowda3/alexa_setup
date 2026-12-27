@@ -87,6 +87,7 @@ class ResolvedStream:
     headers: Dict[str, str] = field(default_factory=dict)
     resolved_at: float = field(default_factory=time.time)
     title: str = ""
+    filesize: Optional[int] = None
 
 
 class YouTubeService:
@@ -207,6 +208,21 @@ class YouTubeService:
             if k.lower() in {"user-agent", "accept-language", "referer", "origin"} and v:
                 headers[k] = str(v)
 
+        filesize = info.get("filesize") or info.get("filesize_approx")
+        if filesize is not None:
+            try:
+                filesize = int(filesize)
+            except (TypeError, ValueError):
+                filesize = None
+        if not filesize:
+            # Extract exact byte length from googlevideo's clen query param if present
+            clen_vals = parse_qs(urlparse(stream_url).query).get("clen")
+            if clen_vals:
+                try:
+                    filesize = int(clen_vals[0])
+                except ValueError:
+                    filesize = None
+
         return ResolvedStream(
             video_id=video_id,
             url=stream_url,
@@ -214,6 +230,7 @@ class YouTubeService:
             headers=headers,
             resolved_at=time.time(),
             title=str(info.get("title") or video_id),
+            filesize=filesize,
         )
 
     async def resolve_audio_stream(

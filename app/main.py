@@ -297,33 +297,57 @@ async def alexa_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(content=response_payload)
 
 
-async def _open_upstream_stream(
-    video_id: str,
-    range_header: Optional[str],
-    method: str = "GET",
-) -> tuple[httpx.AsyncClient, httpx.Response, str]:
+_UPSTREAM_CHUNK_BYTES = 512 * 1024  # 512 KB chunks bypass YouTube's single-GET throttling (~8 KB/s -> 500+ KB/s)
+
+
+def _parse_range_header(range_header: Optional[str], total_size: int) -> tuple[int, int, bool]:
+    """Parse HTTP Range header -> (start, end_inclusive, is_partial)."""
+    if not range_header or not range_header.strip().lower().startswith("bytes="):
+        return 0, total_size - 1, False
+    spec = range_header.strip()[6:].split(",", 1)[0].strip()
+    if "-" not in spec:
+        return 0, total_size - 1, False
+    start_s, end_s = spec.split("-", 1)
+    start_s, end_s = start_s.strip(), end_s.strip()
+    try:
+        if not start_s and end_s:
+            # Suffix range: bytes=-N
+            suffix = int(end_s)
+            start = max(0, total_size - suffix)
+            return start, total_size - 1, True
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else (total_size - 1)
+        start = max(0, min(start, total_size - 1))
+        end = max(start, min(end, total_size - 1))
+        return start, end, True
+    except ValueError:
+        return 0, total_size - 1, False
+
+
+async def _probe_total_size(client: httpx.AsyncClient, video_id: str) -> tuple[int, str]:
+    """Return (total_size_bytes, content_type), probing byte 0-0 only if clen is missing."""
     for attempt in range(2):
         resolved = await youtube.resolve_audio_stream(video_id, force_refresh=(attempt == 1))
+        if resolved.filesize and resolved.filesize > 0:
+            return resolved.filesize, resolved.content_type
         headers = dict(resolved.headers)
-        if range_header:
-            headers["Range"] = range_header
-        headers.setdefault("Accept-Encoding", "identity")
-
-        client = httpx.AsyncClient(
-            follow_redirects=True,
-            timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
-        )
-        req = client.build_request(method, resolved.url, headers=headers)
-        resp = await client.send(req, stream=True)
+        headers["Range"] = "bytes=0-0"
+        headers["Accept-Encoding"] = "identity"
+        resp = await client.get(resolved.url, headers=headers)
         if resp.status_code in {403, 410} and attempt == 0:
-            await resp.aclose()
-            await client.aclose()
             youtube.invalidate_stream(video_id)
-            logger.info("Got %d for %s; re-resolving fresh URL", resp.status_code, video_id)
             continue
-        return client, resp, resolved.content_type
-
-    raise HTTPException(status_code=502, detail="Could not open upstream YouTube audio stream.")
+        cr = resp.headers.get("content-range") or ""
+        if "/" in cr:
+            total_str = cr.rsplit("/", 1)[-1].strip()
+            if total_str.isdigit():
+                resolved.filesize = int(total_str)
+                return resolved.filesize, resp.headers.get("content-type") or resolved.content_type
+        cl = resp.headers.get("content-length") or ""
+        if cl.isdigit():
+            return int(cl), resp.headers.get("content-type") or resolved.content_type
+        raise HTTPException(status_code=502, detail=f"Could not determine stream size (HTTP {resp.status_code})")
+    raise HTTPException(status_code=502, detail="Could not resolve YouTube audio stream.")
 
 
 @app.api_route("/stream/{video_id}", methods=["GET", "HEAD"])
@@ -331,52 +355,75 @@ async def stream_audio(video_id: str, request: Request) -> Response:
     if not is_valid_video_id(video_id):
         raise HTTPException(status_code=400, detail="Invalid video ID")
 
-    range_header = request.headers.get("range")
+    client = httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0),
+    )
     try:
-        client, upstream, content_type = await _open_upstream_stream(
-            video_id=video_id,
-            range_header=range_header,
-            method=request.method,
-        )
+        total_size, content_type = await _probe_total_size(client, video_id)
     except HTTPException:
+        await client.aclose()
         raise
     except Exception as exc:
+        await client.aclose()
         logger.error("Stream extraction failed for %s: %s", video_id, exc)
         raise HTTPException(status_code=502, detail=f"Stream error: {exc}")
 
-    if upstream.status_code >= 400:
-        status = upstream.status_code
-        await upstream.aclose()
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"Upstream returned HTTP {status}")
+    start, end, is_partial = _parse_range_header(request.headers.get("range"), total_size)
+    length = (end - start) + 1
+    status_code = 206 if is_partial else 200
 
     out_headers = {
-        "Content-Type": upstream.headers.get("content-type") or content_type,
+        "Content-Type": content_type,
         "Accept-Ranges": "bytes",
+        "Content-Length": str(length),
         "Cache-Control": "no-store",
     }
-    for h in ("content-length", "content-range"):
-        val = upstream.headers.get(h)
-        if val:
-            out_headers[h.title()] = val
+    if is_partial:
+        out_headers["Content-Range"] = f"bytes {start}-{end}/{total_size}"
 
     if request.method == "HEAD":
-        status_code = upstream.status_code
-        await upstream.aclose()
         await client.aclose()
         return Response(status_code=status_code, headers=out_headers)
 
     async def body_iterator() -> AsyncIterator[bytes]:
+        pos = start
         try:
-            async for chunk in upstream.aiter_bytes(chunk_size=64 * 1024):
-                yield chunk
+            while pos <= end:
+                chunk_end = min(pos + _UPSTREAM_CHUNK_BYTES - 1, end)
+                delivered = False
+                for attempt in range(2):
+                    resolved = await youtube.resolve_audio_stream(video_id, force_refresh=(attempt == 1))
+                    headers = dict(resolved.headers)
+                    headers["Range"] = f"bytes={pos}-{chunk_end}"
+                    headers["Accept-Encoding"] = "identity"
+                    async with client.stream("GET", resolved.url, headers=headers) as upstream:
+                        if upstream.status_code in {403, 410} and attempt == 0:
+                            youtube.invalidate_stream(video_id)
+                            logger.info("Got %d for %s at byte %d; re-resolving", upstream.status_code, video_id, pos)
+                            continue
+                        if upstream.status_code >= 400:
+                            logger.error("Upstream %d for %s at %d-%d", upstream.status_code, video_id, pos, chunk_end)
+                            return
+                        chunk_bytes = 0
+                        async for data in upstream.aiter_bytes(chunk_size=64 * 1024):
+                            chunk_bytes += len(data)
+                            yield data
+                        if chunk_bytes == 0:
+                            return
+                        pos += chunk_bytes
+                        delivered = True
+                        break
+                if not delivered:
+                    return
+        except Exception as exc:
+            logger.warning("Stream interrupted for %s at byte %d: %s", video_id, pos, exc)
         finally:
-            await upstream.aclose()
             await client.aclose()
 
     return StreamingResponse(
         body_iterator(),
-        status_code=upstream.status_code,
+        status_code=status_code,
         headers=out_headers,
     )
 
