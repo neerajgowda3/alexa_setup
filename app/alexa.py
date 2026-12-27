@@ -10,6 +10,13 @@ from .youtube import Track
 logger = logging.getLogger(__name__)
 
 
+def _extract_device_id(payload: dict) -> str:
+    return (
+        (((payload.get("context") or {}).get("System") or {}).get("device") or {}).get("deviceId")
+        or "default"
+    )
+
+
 def _build_play_directive(
     stream_url: str,
     token: str,
@@ -85,13 +92,18 @@ class AlexaSkillHandler:
         self,
         playlist_name: Optional[str] = None,
         force: bool = False,
+        device_id: str = "default",
     ) -> None:
         """Use the nightly 11 PM cache directly. Only hit YouTube on-demand if empty or forced."""
-        target = playlist_name or self.state.active_playlist_name or self.state.default_playlist_name
-        switching = target != self.state.active_playlist_name
+        target = (
+            playlist_name
+            or self.state.active_playlist_name_for(device_id)
+            or self.state.default_playlist_name
+        )
+        switching = target != self.state.active_playlist_name_for(device_id)
         if switching:
-            self.state.switch_active_playlist(target)
-        pl = self.state.get_playlist(target)
+            self.state.switch_active_playlist(target, device_id=device_id)
+        pl = self.state.get_playlist(target, device_id=device_id)
         needs_fetch = force or pl is None or len(pl.tracks) == 0
         if needs_fetch:
             await self.refresh_playlist_fn(target, switching)
@@ -101,11 +113,12 @@ class AlexaSkillHandler:
         base_url: str,
         track: Track,
         token: str,
+        device_id: str = "default",
         offset_ms: int = 0,
         play_behavior: str = "REPLACE_ALL",
         expected_previous_token: Optional[str] = None,
     ) -> dict:
-        subtitle = track.uploader or self.state.playlist_title or "YouTube Playlist"
+        subtitle = track.uploader or self.state.playlist_title_for(device_id) or "YouTube Playlist"
         return _build_play_directive(
             stream_url=self._stream_url(base_url, track.id),
             token=token,
@@ -119,36 +132,39 @@ class AlexaSkillHandler:
     async def handle(self, payload: dict, base_url: str) -> dict:
         req = payload.get("request") or {}
         req_type = str(req.get("type") or "")
+        device_id = _extract_device_id(payload)
 
         if req_type == "LaunchRequest":
-            return await self._on_launch(base_url)
+            return await self._on_launch(base_url, device_id)
 
         if req_type == "IntentRequest":
             intent = req.get("intent") or {}
             name = str(intent.get("name") or "")
-            return await self._on_intent(name, intent, base_url)
+            return await self._on_intent(name, intent, base_url, device_id)
 
         if req_type == "AudioPlayer.PlaybackStarted":
             self.state.mark_started(
                 str(req.get("token") or ""),
                 int(req.get("offsetInMilliseconds") or 0),
+                device_id=device_id,
             )
             return _empty_response()
 
         if req_type == "AudioPlayer.PlaybackNearlyFinished":
             token = str(req.get("token") or "")
-            nxt = self.state.peek_next_after_token(token)
+            nxt = self.state.peek_next_after_token(token, device_id=device_id)
             if not nxt:
-                logger.info("No next track to enqueue after token %s", token)
+                logger.info("No next track to enqueue after token %s (device %s)", token, device_id[:12])
                 return _empty_response()
             _, next_track, next_token = nxt
-            logger.info("Enqueueing next track: %s (%s)", next_track.title, next_track.id)
+            logger.info("Enqueueing next track: %s (%s) on device %s", next_track.title, next_track.id, device_id[:12])
             return _build_response(
                 directives=[
                     self._play_directive_for(
                         base_url=base_url,
                         track=next_track,
                         token=next_token,
+                        device_id=device_id,
                         offset_ms=0,
                         play_behavior="ENQUEUE",
                         expected_previous_token=token,
@@ -161,26 +177,28 @@ class AlexaSkillHandler:
             self.state.mark_stopped(
                 str(req.get("token") or ""),
                 int(req.get("offsetInMilliseconds") or 0),
+                device_id=device_id,
             )
             return _empty_response()
 
         if req_type == "AudioPlayer.PlaybackFinished":
-            self.state.mark_finished(str(req.get("token") or ""))
+            self.state.mark_finished(str(req.get("token") or ""), device_id=device_id)
             return _empty_response()
 
         if req_type == "AudioPlayer.PlaybackFailed":
             err = req.get("error") or {}
-            logger.error("Alexa PlaybackFailed: %s", err)
-            skips = self.state.record_skip()
+            logger.error("Alexa PlaybackFailed (device %s): %s", device_id[:12], err)
+            skips = self.state.record_skip(device_id=device_id)
             if skips <= self.settings.max_consecutive_skips:
-                nxt = self.state.advance(1, allow_wrap=self.state.loop)
+                nxt = self.state.advance(1, allow_wrap=self.state.loop_for(device_id), device_id=device_id)
                 if nxt:
                     _, next_track, next_token = nxt
                     logger.warning(
-                        "Skipping failed track (%d/%d) -> %s",
+                        "Skipping failed track (%d/%d) -> %s (device %s)",
                         skips,
                         self.settings.max_consecutive_skips,
                         next_track.title,
+                        device_id[:12],
                     )
                     return _build_response(
                         directives=[
@@ -188,6 +206,7 @@ class AlexaSkillHandler:
                                 base_url=base_url,
                                 track=next_track,
                                 token=next_token,
+                                device_id=device_id,
                                 offset_ms=0,
                                 play_behavior="REPLACE_ALL",
                             )
@@ -206,9 +225,9 @@ class AlexaSkillHandler:
         logger.info("Unhandled Alexa request type: %s", req_type)
         return _empty_response()
 
-    async def _on_launch(self, base_url: str) -> dict:
-        await self._ensure_playlist_ready(self.state.default_playlist_name, force=False)
-        if not self.state.tracks:
+    async def _on_launch(self, base_url: str, device_id: str) -> dict:
+        await self._ensure_playlist_ready(self.state.default_playlist_name, force=False, device_id=device_id)
+        if not self.state.tracks_for(device_id):
             return _build_response(
                 speech=(
                     "I could not find any playable songs in your YouTube playlist yet. "
@@ -217,36 +236,37 @@ class AlexaSkillHandler:
                 should_end_session=True,
             )
 
-        if self.settings.launch_mode == "continue" and not self.state.playlist_finished:
-            res = self.state.resume_current()
+        if self.settings.launch_mode == "continue" and not self.state.playlist_finished_for(device_id):
+            res = self.state.resume_current(device_id=device_id)
             if res:
                 _, track, token, offset_ms = res
                 speech = f"Resuming {track.title}." if self.settings.announce_on_launch else None
                 return _build_response(
                     speech=speech,
-                    directives=[self._play_directive_for(base_url, track, token, offset_ms)],
+                    directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=offset_ms)],
                     should_end_session=True,
                 )
 
-        res = self.state.start_from_beginning()
+        res = self.state.start_from_beginning(device_id=device_id)
         if not res:
             return _build_response(
                 speech="Your YouTube playlist is empty.",
                 should_end_session=True,
             )
         _, track, token = res
+        title = self.state.playlist_title_for(device_id)
         speech = (
-            f"Playing {self.state.playlist_title}, starting with {track.title}."
+            f"Playing {title}, starting with {track.title}."
             if self.settings.announce_on_launch
             else None
         )
         return _build_response(
             speech=speech,
-            directives=[self._play_directive_for(base_url, track, token, 0)],
+            directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=0)],
             should_end_session=True,
         )
 
-    async def _on_intent(self, name: str, intent: dict, base_url: str) -> dict:
+    async def _on_intent(self, name: str, intent: dict, base_url: str, device_id: str) -> dict:
         if name == "PlayPlaylistIntent":
             requested_name = _slot_value(intent, "playlistName")
             target_key = self.state.resolve_playlist_key(requested_name)
@@ -260,28 +280,30 @@ class AlexaSkillHandler:
                     should_end_session=True,
                 )
 
-            await self._ensure_playlist_ready(target_key, force=False)
-            res = self.state.start_from_beginning()
+            await self._ensure_playlist_ready(target_key, force=False, device_id=device_id)
+            res = self.state.start_from_beginning(device_id=device_id)
             if not res:
                 return _build_response(
                     speech=f"I couldn't load any playable songs from {target_key}.",
                     should_end_session=True,
                 )
             _, track, token = res
+            title = self.state.playlist_title_for(device_id)
             speech = (
-                f"Playing {self.state.playlist_title}, starting with {track.title}."
+                f"Playing {title}, starting with {track.title}."
                 if self.settings.announce_on_launch
                 else None
             )
             return _build_response(
                 speech=speech,
-                directives=[self._play_directive_for(base_url, track, token, 0)],
+                directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=0)],
                 should_end_session=True,
             )
 
         if name == "PlayLatestIntent":
-            await self._ensure_playlist_ready(self.state.active_playlist_name, force=True)
-            res = self.state.start_latest()
+            active = self.state.active_playlist_name_for(device_id)
+            await self._ensure_playlist_ready(active, force=True, device_id=device_id)
+            res = self.state.start_latest(device_id=device_id)
             if not res:
                 return _build_response(
                     speech="Your YouTube playlist is empty.",
@@ -290,16 +312,18 @@ class AlexaSkillHandler:
             _, track, token = res
             return _build_response(
                 speech=f"Playing the latest song, {track.title}.",
-                directives=[self._play_directive_for(base_url, track, token, 0)],
+                directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=0)],
                 should_end_session=True,
             )
 
         if name == "RefreshPlaylistIntent":
-            ok = await self.refresh_playlist_fn(self.state.active_playlist_name, False)
+            active = self.state.active_playlist_name_for(device_id)
+            ok = await self.refresh_playlist_fn(active, False)
             if ok:
-                count = len(self.state.tracks)
+                count = len(self.state.tracks_for(device_id))
+                title = self.state.playlist_title_for(device_id)
                 return _build_response(
-                    speech=f"Refreshed {self.state.playlist_title}. It now has {count} songs.",
+                    speech=f"Refreshed {title}. It now has {count} songs.",
                     should_end_session=True,
                 )
             return _build_response(
@@ -308,7 +332,7 @@ class AlexaSkillHandler:
             )
 
         if name == "AMAZON.NextIntent":
-            nxt = self.state.advance(1)
+            nxt = self.state.advance(1, device_id=device_id)
             if not nxt:
                 return _build_response(
                     speech="You've reached the end of your YouTube playlist.",
@@ -317,12 +341,12 @@ class AlexaSkillHandler:
                 )
             _, track, token = nxt
             return _build_response(
-                directives=[self._play_directive_for(base_url, track, token, 0)],
+                directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=0)],
                 should_end_session=True,
             )
 
         if name == "AMAZON.PreviousIntent":
-            prev = self.state.advance(-1)
+            prev = self.state.advance(-1, device_id=device_id)
             if not prev:
                 return _build_response(
                     speech="Your playlist is empty.",
@@ -330,7 +354,7 @@ class AlexaSkillHandler:
                 )
             _, track, token = prev
             return _build_response(
-                directives=[self._play_directive_for(base_url, track, token, 0)],
+                directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=0)],
                 should_end_session=True,
             )
 
@@ -341,8 +365,9 @@ class AlexaSkillHandler:
             )
 
         if name == "AMAZON.ResumeIntent":
-            await self._ensure_playlist_ready(self.state.active_playlist_name, force=False)
-            res = self.state.resume_current()
+            active = self.state.active_playlist_name_for(device_id)
+            await self._ensure_playlist_ready(active, force=False, device_id=device_id)
+            res = self.state.resume_current(device_id=device_id)
             if not res:
                 return _build_response(
                     speech="Your YouTube playlist is empty.",
@@ -350,34 +375,34 @@ class AlexaSkillHandler:
                 )
             _, track, token, offset_ms = res
             return _build_response(
-                directives=[self._play_directive_for(base_url, track, token, offset_ms)],
+                directives=[self._play_directive_for(base_url, track, token, device_id=device_id, offset_ms=offset_ms)],
                 should_end_session=True,
             )
 
         if name == "AMAZON.StartOverIntent":
-            cur = self.state.current_track()
+            cur = self.state.current_track(device_id)
             if not cur:
                 return _build_response(speech="Nothing is queued right now.", should_end_session=True)
-            token = self.state.make_token(self.state.current_index, cur.id)
+            token = self.state.make_token(self.state.current_index_for(device_id), cur.id)
             return _build_response(
-                directives=[self._play_directive_for(base_url, cur, token, 0)],
+                directives=[self._play_directive_for(base_url, cur, token, device_id=device_id, offset_ms=0)],
                 should_end_session=True,
             )
 
         if name == "AMAZON.ShuffleOnIntent":
-            self.state.set_shuffle(True)
+            self.state.set_shuffle(True, device_id=device_id)
             return _build_response(speech="Shuffle is on.", should_end_session=True)
 
         if name == "AMAZON.ShuffleOffIntent":
-            self.state.set_shuffle(False)
+            self.state.set_shuffle(False, device_id=device_id)
             return _build_response(speech="Shuffle is off. Playing in order.", should_end_session=True)
 
         if name == "AMAZON.LoopOnIntent":
-            self.state.set_loop(True)
+            self.state.set_loop(True, device_id=device_id)
             return _build_response(speech="Loop is on.", should_end_session=True)
 
         if name == "AMAZON.LoopOffIntent":
-            self.state.set_loop(False)
+            self.state.set_loop(False, device_id=device_id)
             return _build_response(speech="Loop is off.", should_end_session=True)
 
         if name == "AMAZON.HelpIntent":
